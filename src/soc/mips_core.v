@@ -1330,7 +1330,7 @@ wire fetch_ahead_control_safe = !fetch_control_pending && !redirect_pending;
 wire stream_fetch_window = fetch_buf_valid && fetch_queue_count < 3'd4 &&
                            fetch_ahead_control_safe &&
                            (!fetch_buf_is_control || fetch_buf_predict_taken);
-wire if_bus_free_after_ready = !if_bus_valid || if_bus_ready;
+wire if_bus_free_after_ready = !if_bus_valid;
 wire control_redirect_release = control_redirect_valid && if_bus_free_after_ready;
 wire control_redirect_valid_next =
     control_redirect_needed || branch_bundle_recover_pending ||
