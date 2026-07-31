@@ -704,11 +704,11 @@ assign mem_store_data =
 wire ex_mem_rs_forward =
     ex_mem_valid && ex_mem_wb_en && !ex_mem_mem_read &&
     ex_mem_wb_addr != 5'b0 && ex_mem_wb_addr == id_ex_rs;
-wire mem_response_rs_forward =
+(* max_fanout = 32 *) wire mem_response_rs_forward =
     mem_load_response_forward && ex_mem_wb_addr == id_ex_rs;
-wire mem_response_rt_forward =
+(* max_fanout = 32 *) wire mem_response_rt_forward =
     mem_load_response_forward && ex_mem_wb_addr == id_ex_rt;
-wire ex_mem_wb_rs_forward =
+(* max_fanout = 32 *) wire ex_mem_wb_rs_forward =
     !mem_response_rs_forward && !ex_mem_rs_forward &&
     mem_wb_writes_now && mem_wb_wb_addr == id_ex_rs;
 wire ex_mul_prod_rs_forward =

@@ -60,7 +60,7 @@ cpu_clk_55m u_cpu_clk (
     .locked(clk_locked)
 );
 
-localparam RESET_HOLD_CYCLES = 24'd6_581_250; // 101.25 ms at 65 MHz.
+localparam RESET_HOLD_CYCLES = 24'd6_644_531; // 101.25 ms at 65.625 MHz.
 reg reset_sync_0 = 1'b1;
 reg reset_sync_1 = 1'b1;
 reg [23:0] reset_hold_count = 24'b0;
@@ -140,7 +140,7 @@ mips_core #(
 );
 
 soc_dual_bus #(
-    .CLK_FREQ(65000000),
+    .CLK_FREQ(65625000),
     .UART_BAUD(9600),
     .EXT_WRITE_WAIT_CYCLES(3'd0)
 ) u_bus (
@@ -225,7 +225,7 @@ assign locked = !reset;
 MMCME2_BASE #(
     .BANDWIDTH("OPTIMIZED"),
     .CLKIN1_PERIOD(20.000),
-    .CLKFBOUT_MULT_F(13.000),
+    .CLKFBOUT_MULT_F(13.125),
     .CLKFBOUT_PHASE(0.000),
     .DIVCLK_DIVIDE(1),
     .CLKOUT0_DIVIDE_F(10.000),
