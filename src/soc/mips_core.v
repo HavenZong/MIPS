@@ -224,6 +224,8 @@ reg        dcache_policy_high_window;
 
 reg        redirect_pending;
 reg [31:0] redirect_target;
+reg [31:0] pair_redirect_target;
+reg        redirect_target_from_pair;
 reg [31:0] redirect_delay_pc;
 reg        control_redirect_valid;
 reg [31:0] control_redirect_target;
@@ -1178,8 +1180,10 @@ end
     delay_bundle_supported;
 wire delay_bundle_execute =
     fetch_response_delay_bundle || fetch_response_branch_bundle;
+wire [31:0] active_redirect_target =
+    redirect_target_from_pair ? pair_redirect_target : redirect_target;
 wire [31:0] delay_bundle_continue_pc =
-    id_branch_taken ? redirect_target : if_id_pc + 32'd8;
+    id_branch_taken ? active_redirect_target : if_id_pc + 32'd8;
 wire delay_bundle_rs_from_mul_prod_now =
     (delay_bundle_mem_read || delay_bundle_mem_write) &&
     delay_bundle_rs != 5'b0 && mul_prod_valid &&
@@ -1324,7 +1328,7 @@ wire icache_promote_second = fetch_response_second_valid &&
                              !fetch_response_delay_bundle &&
                              !icache_queue_second;
 wire redirect_action_now = redirect_pending;
-wire [31:0] redirect_fetch_pc = redirect_target;
+wire [31:0] redirect_fetch_pc = active_redirect_target;
 wire fetch_control_pending = (if_id_valid && if_id_is_control) || control_redirect_valid;
 wire fetch_ahead_control_safe = !fetch_control_pending && !redirect_pending;
 wire stream_fetch_window = fetch_buf_valid && fetch_queue_count < 3'd4 &&
@@ -1371,7 +1375,7 @@ wire icache_resp_payload_writable =
     !icache_resp_valid || fetch_issue_wants;
 wire predicted_control_lookup_active = if_id_valid && if_id_is_control;
 wire [31:0] predicted_control_pc =
-    if_id_pred_taken ? redirect_target : if_id_pc + 32'd8;
+    if_id_pred_taken ? active_redirect_target : if_id_pc + 32'd8;
 wire [31:0] fetch_issue_pc =
     predicted_control_lookup_active ? predicted_control_pc : fetch_pc;
 wire fetch_issue_cache_ok = predicted_control_lookup_active ||
@@ -1580,6 +1584,9 @@ wire delay_bundle_continuation_is_control = fetch_issue_is_control;
 wire [31:0] delay_bundle_continuation_predict_target = fetch_issue_predict_target;
 wire [31:0] delay_bundle_continuation_second_pc = fetch_issue_second_pc;
 wire [31:0] delay_bundle_continuation_second_inst = fetch_issue_second_inst;
+wire [31:0] pair_redirect_preload_target =
+    fetch_buf_take ? fetch_response_predict_target :
+                     fetch_response_second_predict_target;
 wire fetch_issue_dual_hit = fetch_issue_second_hit &&
                             fetch_queue_count == 3'd0 &&
                             !(icache_resp_valid && fetch_response_is_control);
@@ -2835,6 +2842,8 @@ always @(posedge clk) begin
         dcache_stream_data <= 32'b0;
         redirect_pending <= 1'b0;
         redirect_target <= 32'b0;
+        pair_redirect_target <= 32'b0;
+        redirect_target_from_pair <= 1'b0;
         redirect_delay_pc <= 32'b0;
         control_redirect_valid <= 1'b0;
         control_redirect_target <= 32'b0;
@@ -2964,6 +2973,9 @@ always @(posedge clk) begin
         control_redirect_valid <= control_redirect_valid_next;
         if (!control_redirect_valid) begin
             control_redirect_target <= control_redirect_target_now;
+        end
+        if (!redirect_pending && !fetch_control_pending) begin
+            pair_redirect_target <= pair_redirect_preload_target;
         end
         if (pair_issue && delay_bundle_pc == if_id_pc + 32'd4) begin
             recent_fetch_pair_valid <= 1'b1;
@@ -3436,6 +3448,7 @@ always @(posedge clk) begin
                 if (delay_bundle_continuation &&
                     delay_bundle_continuation_predict_taken) begin
                     redirect_target <= delay_bundle_continuation_predict_target;
+                    redirect_target_from_pair <= 1'b0;
                     redirect_delay_pc <= delay_bundle_continuation_pc + 32'd4;
                     fetch_pc <= delay_bundle_continuation_pc + 32'd4;
                 end
@@ -3482,6 +3495,7 @@ always @(posedge clk) begin
                         if (fetch_issue_predict_taken) begin
                             redirect_pending <= 1'b1;
                             redirect_target <= fetch_issue_predict_target;
+                            redirect_target_from_pair <= 1'b0;
                             redirect_delay_pc <= fetch_issue_pc + 32'd4;
                         end
                     end else if (fetch_buf_take) begin
@@ -3495,7 +3509,7 @@ always @(posedge clk) begin
                             if_id_is_control <= fetch_response_is_control;
                             if (fetch_response_predict_taken) begin
                                 redirect_pending <= 1'b1;
-                                redirect_target <= fetch_response_predict_target;
+                                redirect_target_from_pair <= 1'b1;
                                 redirect_delay_pc <= fetch_response_pc + 32'd4;
                             end
                         end
@@ -3510,7 +3524,7 @@ always @(posedge clk) begin
                             if_id_is_control <= fetch_response_second_is_control;
                             if (fetch_response_second_predict_taken) begin
                                 redirect_pending <= 1'b1;
-                                redirect_target <= fetch_response_second_predict_target;
+                                redirect_target_from_pair <= 1'b1;
                                 redirect_delay_pc <= icache_resp_second_pc + 32'd4;
                             end
                         end
@@ -3530,6 +3544,7 @@ always @(posedge clk) begin
                         if (fetch_buf_predict_taken && !redirect_pending && !control_resolving_now) begin
                             redirect_pending <= 1'b1;
                             redirect_target <= fetch_buf_predict_target;
+                            redirect_target_from_pair <= 1'b0;
                             redirect_delay_pc <= fetch_buf_pc + 32'd4;
                             fetch_pc <= fetch_buf_pc + 32'd4;
                         end
@@ -3550,6 +3565,7 @@ always @(posedge clk) begin
                                  !redirect_pending && !control_resolving_now) begin
                         redirect_pending <= 1'b1;
                         redirect_target <= fetch_response_predict_target;
+                        redirect_target_from_pair <= 1'b0;
                         redirect_delay_pc <= fetch_response_pc + 32'd4;
                         fetch_pc <= fetch_response_pc + 32'd4;
                     end
