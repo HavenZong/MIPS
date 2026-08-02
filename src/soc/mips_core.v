@@ -3811,7 +3811,7 @@ reg        queue_push0_response0;
 reg        queue_push0_response1;
 reg        queue_push1_response1;
 reg        queue_txn_flush;
-(* max_fanout = 32 *) reg [1:0] queue_txn_pop_count;
+reg [1:0]  queue_txn_pop_count;
 reg [1:0]  queue_txn_push_count;
 reg        queue_txn_push0_issue1;
 reg        queue_txn_push0_response0;
