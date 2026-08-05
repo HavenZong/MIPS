@@ -142,7 +142,6 @@ mips_core #(
 soc_dual_bus #(
     .CLK_FREQ(65625000),
     .UART_BAUD(9600),
-    .EXT_READ_WAIT_CYCLES(3'd0),
     .EXT_WRITE_WAIT_CYCLES(3'd0)
 ) u_bus (
     .clk(clk),

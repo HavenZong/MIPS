@@ -113,13 +113,9 @@ localparam BUS_DCPF = 3'd3;
 
 localparam integer ICACHE_LINES = (1 << ICACHE_INDEX_BITS);
 localparam integer ICACHE_TAG_LSB = ICACHE_INDEX_BITS + 2;
-localparam integer DCACHE_INDEX_BITS = 16;
+localparam integer DCACHE_INDEX_BITS = 9;
 localparam integer DCACHE_LINES = (1 << DCACHE_INDEX_BITS);
 localparam integer DCACHE_TAG_LSB = DCACHE_INDEX_BITS + 3;
-localparam integer DCACHE_TAG_MSB = 21;
-localparam integer DCACHE_TAG_BITS = DCACHE_TAG_MSB - DCACHE_TAG_LSB + 1;
-localparam integer DCACHE_META_BITS = DCACHE_TAG_BITS + 2;
-localparam DCACHE_NO_ALLOCATE_ENABLE = 1'b1;
 localparam [8:0] DCACHE_NO_ALLOCATE_MISS_THRESHOLD = 9'd192;
 localparam [13:0] DCACHE_NO_ALLOCATE_LOADS = 14'd16383;
 localparam [31:0] CACHEABLE_LOW = 32'h8010_0000;
@@ -150,6 +146,11 @@ reg [31:0] icache_resp_second_inst;
 reg        icache_invalidate_valid;
 reg [ICACHE_INDEX_BITS-1:0] icache_invalidate_index;
 reg [31:ICACHE_TAG_LSB] icache_invalidate_tag;
+(* ram_style = "distributed" *) reg [31:DCACHE_TAG_LSB] dcache_tag_way0 [0:DCACHE_LINES-1];
+(* ram_style = "distributed" *) reg [31:DCACHE_TAG_LSB] dcache_tag_way1 [0:DCACHE_LINES-1];
+(* ram_style = "distributed" *) reg [1:0] dcache_valid_way0 [0:DCACHE_LINES-1];
+(* ram_style = "distributed" *) reg [1:0] dcache_valid_way1 [0:DCACHE_LINES-1];
+(* ram_style = "distributed" *) reg dcache_lru_victim [0:DCACHE_LINES-1];
 reg        icache_init_active;
 reg [ICACHE_INDEX_BITS-1:0] icache_init_index;
 reg        dcache_init_active;
@@ -157,11 +158,12 @@ reg [DCACHE_INDEX_BITS-1:0] dcache_init_index;
 wire       cache_init_active = icache_init_active || dcache_init_active;
 wire [31:0] dcache_ram_read_way0_low;
 wire [31:0] dcache_ram_read_way0_high;
-wire [DCACHE_META_BITS-1:0] dcache_ram_read_meta;
-wire [DCACHE_META_BITS-1:0] dcache_early_ex_meta_ram;
-wire       dcache_meta_write_en;
-wire [DCACHE_INDEX_BITS-1:0] dcache_meta_write_addr;
-wire [DCACHE_META_BITS-1:0] dcache_meta_write_data;
+wire [31:0] dcache_ram_read_way1_low;
+wire [31:0] dcache_ram_read_way1_high;
+reg [31:DCACHE_TAG_LSB] dcache_ram_read_tag_way0;
+reg [31:DCACHE_TAG_LSB] dcache_ram_read_tag_way1;
+reg [1:0]  dcache_ram_read_valid_way0;
+reg [1:0]  dcache_ram_read_valid_way1;
 `ifdef SIMULATION
 reg        dcache_lookup_valid;
 reg [DCACHE_INDEX_BITS-1:0] dcache_lookup_index;
@@ -180,7 +182,7 @@ reg [DCACHE_INDEX_BITS-1:0] dcache_update_pending_index;
 reg        dcache_update_pending_way;
 reg        dcache_update_pending_word;
 reg [63:0] dcache_update_pending_data;
-reg [DCACHE_TAG_BITS-1:0] dcache_update_pending_tag;
+reg [31:DCACHE_TAG_LSB] dcache_update_pending_tag;
 reg [1:0]  dcache_update_pending_valid_bits;
 reg [63:0] dcache_update_applied_data;
 reg [1:0]  dcache_update_applied_valid_bits;
@@ -189,7 +191,7 @@ reg [DCACHE_INDEX_BITS-1:0] dcache_update_deferred_index;
 reg        dcache_update_deferred_way;
 reg        dcache_update_deferred_word;
 reg [63:0] dcache_update_deferred_data;
-reg [DCACHE_TAG_BITS-1:0] dcache_update_deferred_tag;
+reg [31:DCACHE_TAG_LSB] dcache_update_deferred_tag;
 reg [1:0]  dcache_update_deferred_valid_bits;
 reg        dcache_update_deferred_demand;
 reg        dcache_fused_invalidate_valid;
@@ -298,7 +300,6 @@ reg [31:0] storeq_data1;
 reg [1:0]  storeq_size1;
 
 reg        fused_load_pending;
-reg        fused_load_has_store;
 reg        decode_fused_pair_hint;
 reg [31:0] fused_load_pc;
 reg [31:0] fused_load_addr;
@@ -325,8 +326,6 @@ reg [4:0]  pair_ex_sa;
 reg [15:0] pair_ex_imm;
 reg [4:0]  pair_ex_wb_addr;
 reg        pair_ex_supersedes_mul;
-reg        pair_ex_chain_rs;
-reg        pair_ex_chain_rt;
 reg        pair_mem_valid;
 reg [31:0] pair_mem_pc;
 reg [4:0]  pair_mem_wb_addr;
@@ -389,7 +388,6 @@ wire [31:0] ex_addr_result = ex_rs_value + ex_imm_sext;
 reg [31:0] pair_ex_rs_forwarded;
 reg [31:0] pair_ex_rt_forwarded;
 reg [31:0] pair_ex_alu_result;
-reg [31:0] decode_alu_load_result;
 
 wire signed [31:0] ex_rs_signed_base = ex_rs_value;
 wire signed [31:0] ex_rt_signed_base = ex_rt_value;
@@ -411,8 +409,7 @@ wire        mul_pipe_block;
 wire        mul_issue_accept;
 
 wire [DCACHE_INDEX_BITS-1:0] dcache_mem_index = ex_mem_mem_addr[DCACHE_TAG_LSB-1:3];
-wire [DCACHE_TAG_BITS-1:0] dcache_mem_tag =
-    ex_mem_mem_addr[DCACHE_TAG_MSB:DCACHE_TAG_LSB];
+wire [31:DCACHE_TAG_LSB] dcache_mem_tag = ex_mem_mem_addr[31:DCACHE_TAG_LSB];
 wire dcache_mem_word = ex_mem_mem_addr[2];
 wire dcache_mem_cacheable = ex_mem_mem_addr >= 32'h8040_0000 && ex_mem_mem_addr < 32'h8080_0000;
 `ifdef SIMULATION
@@ -424,29 +421,51 @@ wire [63:0] dcache_read_data_way0 =
     dcache_forward_pending_hit_way0 ? dcache_update_pending_data :
     dcache_forward_applied_hit_way0 ? dcache_update_applied_data :
     {dcache_ram_read_way0_high, dcache_ram_read_way0_low};
+wire [63:0] dcache_read_data_way1 =
+    dcache_forward_pending_hit_way1 ? dcache_update_pending_data :
+    dcache_forward_applied_hit_way1 ? dcache_update_applied_data :
+    {dcache_ram_read_way1_high, dcache_ram_read_way1_low};
 wire [1:0] dcache_read_valid_way0 =
     dcache_forward_pending_hit_way0 ? dcache_update_pending_valid_bits :
     dcache_forward_applied_hit_way0 ? dcache_update_applied_valid_bits :
-    dcache_ram_read_meta[1:0];
-wire [DCACHE_TAG_BITS-1:0] dcache_ram_read_tag =
-    dcache_ram_read_meta[DCACHE_META_BITS-1:2];
+    dcache_ram_read_valid_way0;
+wire [1:0] dcache_read_valid_way1 =
+    dcache_forward_pending_hit_way1 ? dcache_update_pending_valid_bits :
+    dcache_forward_applied_hit_way1 ? dcache_update_applied_valid_bits :
+    dcache_ram_read_valid_way1;
 wire dcache_ram_tag_match_way0 =
-    (|dcache_ram_read_meta[1:0]) && dcache_ram_read_tag == dcache_mem_tag;
+    (|dcache_ram_read_valid_way0) && dcache_ram_read_tag_way0 == dcache_mem_tag;
+wire dcache_ram_tag_match_way1 =
+    (|dcache_ram_read_valid_way1) && dcache_ram_read_tag_way1 == dcache_mem_tag;
 wire dcache_mem_tag_match_way0 =
     dcache_forward_pending_hit_way0 ? dcache_forward_pending_tag_match :
     dcache_forward_applied_hit_way0 ? dcache_forward_applied_tag_match :
                                        dcache_ram_tag_match_way0;
+wire dcache_mem_tag_match_way1 =
+    dcache_forward_pending_hit_way1 ? dcache_forward_pending_tag_match :
+    dcache_forward_applied_hit_way1 ? dcache_forward_applied_tag_match :
+                                       dcache_ram_tag_match_way1;
 wire dcache_mem_word_hit_way0 =
     dcache_forward_pending_hit_way0 ? dcache_forward_pending_word_hit :
     dcache_forward_applied_hit_way0 ? dcache_forward_applied_word_hit :
-    dcache_ram_tag_match_way0 && dcache_read_valid_way0[dcache_mem_word];
-wire dcache_mem_selected_way = 1'b0;
-wire [1:0] dcache_mem_valid_bits = dcache_read_valid_way0;
-wire [63:0] dcache_read_data = dcache_read_data_way0;
-wire dcache_mem_tag_match = dcache_mem_tag_match_way0;
+    dcache_ram_tag_match_way0 && dcache_ram_read_valid_way0[dcache_mem_word];
+wire dcache_mem_word_hit_way1 =
+    dcache_forward_pending_hit_way1 ? dcache_forward_pending_word_hit :
+    dcache_forward_applied_hit_way1 ? dcache_forward_applied_word_hit :
+    dcache_ram_tag_match_way1 && dcache_ram_read_valid_way1[dcache_mem_word];
+wire dcache_mem_selected_way =
+    dcache_mem_tag_match_way0 ? 1'b0 :
+    dcache_mem_tag_match_way1 ? 1'b1 :
+                                dcache_lru_victim[dcache_mem_index];
+wire [1:0] dcache_mem_valid_bits =
+    dcache_mem_selected_way ? dcache_read_valid_way1 : dcache_read_valid_way0;
+wire [63:0] dcache_read_data =
+    dcache_mem_selected_way ? dcache_read_data_way1 : dcache_read_data_way0;
+wire dcache_mem_tag_match =
+    dcache_mem_selected_way ? dcache_mem_tag_match_way1 : dcache_mem_tag_match_way0;
 wire dcache_mem_hit = ex_mem_valid && ex_mem_mem_read && !ex_mem_no_allocate &&
                       dcache_mem_cacheable &&
-                      dcache_mem_word_hit_way0;
+                      (dcache_mem_word_hit_way0 || dcache_mem_word_hit_way1);
 wire [31:0] dcache_mem_word_data =
     dcache_mem_word ? dcache_read_data[63:32] : dcache_read_data[31:0];
 wire dcache_stream_target_load =
@@ -464,7 +483,7 @@ wire dcache_stream_hit =
 wire [31:0] dcache_stream_hit_data =
     dcache_stream_response_hit ? bus_rdata : dcache_stream_data;
 wire dcache_store_hit = ex_mem_valid && ex_mem_mem_write && dcache_mem_cacheable &&
-                        dcache_mem_word_hit_way0;
+                        (dcache_mem_word_hit_way0 || dcache_mem_word_hit_way1);
 wire [31:0] dcache_store_byte_word =
     (ex_mem_mem_addr[1:0] == 2'b00) ? {dcache_mem_word_data[31:8], mem_store_data[7:0]} :
     (ex_mem_mem_addr[1:0] == 2'b01) ? {dcache_mem_word_data[31:16], mem_store_data[7:0], dcache_mem_word_data[7:0]} :
@@ -482,8 +501,7 @@ wire storeq_valid0 = storeq_count != 2'd0;
 wire storeq_valid1 = storeq_count >= 2'd2;
 wire storeq_full = storeq_count == 2'd2;
 wire [2:0] storeq_reserved_count =
-    {1'b0, storeq_count} +
-    ((fused_load_pending && fused_load_has_store) ? 3'd1 : 3'd0) +
+    {1'b0, storeq_count} + (fused_load_pending ? 3'd1 : 3'd0) +
     (decode_fused_pair_hint ? 3'd1 : 3'd0);
 wire [31:0] storeq_front_addr = storeq_head ? storeq_addr1 : storeq_addr0;
 wire [31:0] storeq_front_data = storeq_head ? storeq_data1 : storeq_data0;
@@ -628,8 +646,7 @@ wire [8:0] dcache_policy_misses_next =
     {1'b0, dcache_policy_misses} +
     ((dcache_demand_miss_complete && !ex_mem_no_allocate) ? 9'd1 : 9'd0);
 wire dcache_no_allocate_enter =
-    DCACHE_NO_ALLOCATE_ENABLE && !dcache_no_allocate_mode &&
-    dcache_demand_complete &&
+    !dcache_no_allocate_mode && dcache_demand_complete &&
     dcache_policy_loads == 8'hff && dcache_policy_high_window &&
     dcache_policy_misses_next >= DCACHE_NO_ALLOCATE_MISS_THRESHOLD;
 wire mem_stall =
@@ -732,32 +749,6 @@ wire [DCACHE_INDEX_BITS-1:0] dcache_ex_index =
     dcache_ex_addr_result[DCACHE_TAG_LSB-1:3];
 wire [DCACHE_INDEX_BITS-1:0] dcache_read_index = dcache_ex_index;
 wire dcache_lookup_advance = !mem_stall && !mul_pipe_block;
-wire [DCACHE_INDEX_BITS-1:0] dcache_early_ex_index =
-    ex_direct_addr_result[DCACHE_TAG_LSB-1:3];
-wire [DCACHE_TAG_BITS-1:0] dcache_early_ex_tag =
-    ex_direct_addr_result[DCACHE_TAG_MSB:DCACHE_TAG_LSB];
-wire dcache_early_ex_word = ex_direct_addr_result[2];
-wire dcache_early_ex_capture =
-    dcache_update_capture_valid &&
-    dcache_update_capture_index == dcache_early_ex_index;
-wire dcache_early_ex_pending =
-    dcache_update_pending_valid &&
-    dcache_update_pending_index == dcache_early_ex_index;
-wire [DCACHE_META_BITS-1:0] dcache_early_ex_meta =
-    dcache_early_ex_capture ?
-        {dcache_update_capture_tag, dcache_update_capture_valid_bits} :
-    dcache_early_ex_pending ?
-        {dcache_update_pending_tag, dcache_update_pending_valid_bits} :
-        dcache_early_ex_meta_ram;
-wire [DCACHE_TAG_BITS-1:0] dcache_early_ex_meta_tag =
-    dcache_early_ex_meta[DCACHE_META_BITS-1:2];
-wire [1:0] dcache_early_ex_valid = dcache_early_ex_meta[1:0];
-wire dcache_early_ex_invalidate =
-    dcache_fused_invalidate_valid &&
-    dcache_fused_invalidate_index == dcache_early_ex_index;
-wire dcache_early_ex_hit = !dcache_early_ex_invalidate &&
-    dcache_early_ex_meta_tag == dcache_early_ex_tag &&
-    dcache_early_ex_valid[dcache_early_ex_word];
 wire id_ex_direct_no_allocate_load =
     dcache_no_allocate_mode && id_ex_valid && id_ex_mem_read &&
     !mem_response_rs_forward &&
@@ -765,14 +756,6 @@ wire id_ex_direct_no_allocate_load =
     !ex_mul_wb_rs_forward &&
     ex_direct_addr_result >= 32'h8040_0000 &&
     ex_direct_addr_result < 32'h8080_0000;
-wire id_ex_direct_cached_miss_load =
-    !dcache_no_allocate_mode && id_ex_valid && id_ex_mem_read &&
-    !mem_response_rs_forward &&
-    !ex_mul_stage_rs_forward && !ex_mul_prod_rs_forward &&
-    !ex_mul_wb_rs_forward &&
-    ex_direct_addr_result >= 32'h8040_0000 &&
-    ex_direct_addr_result < 32'h8080_0000 &&
-    !dcache_early_ex_hit;
 wire id_ex_direct_base_load =
     id_ex_valid && id_ex_mem_read &&
     !mem_response_rs_forward &&
@@ -781,17 +764,15 @@ wire id_ex_direct_base_load =
     ex_direct_addr_result >= 32'h8000_0000 &&
     ex_direct_addr_result < 32'h8040_0000;
 wire id_ex_direct_early_load =
-    id_ex_direct_no_allocate_load || id_ex_direct_cached_miss_load ||
-    id_ex_direct_base_load;
+    id_ex_direct_no_allocate_load || id_ex_direct_base_load;
 wire ex_direct_queued_store_conflict =
-    (id_ex_direct_no_allocate_load || id_ex_direct_cached_miss_load) &&
+    id_ex_direct_no_allocate_load &&
     (((storeq_valid0 && !storeq_drain_complete) &&
       storeq_front_addr[31:2] == ex_direct_addr_result[31:2]) ||
      (storeq_valid1 &&
       storeq_back_addr[31:2] == ex_direct_addr_result[31:2]));
 wire ex_direct_enqueued_store_conflict =
-    (id_ex_direct_no_allocate_load || id_ex_direct_cached_miss_load) &&
-    mem_store_enqueue_complete &&
+    id_ex_direct_no_allocate_load && mem_store_enqueue_complete &&
     ex_mem_mem_addr[31:2] == ex_direct_addr_result[31:2];
 wire can_issue_ex_direct_load =
     id_ex_direct_early_load && !mem_stall && !mul_pipe_block &&
@@ -1263,12 +1244,6 @@ wire pair_lane_raw = id_wb_addr != 5'b0 &&
      (delay_bundle_uses_rt && delay_bundle_rt == id_wb_addr));
 wire pair_lane_waw = id_wb_addr != 5'b0 &&
                      delay_bundle_wb_addr == id_wb_addr;
-wire pair_lane_alu_chain = pair_lane0_supported && id_wb_en &&
-    !id_mem_read && !id_mem_write && id_op != 6'b011100 &&
-    pair_lane1_simple && id_wb_addr != 5'b0 &&
-    delay_bundle_wb_addr == id_wb_addr &&
-    ((delay_bundle_uses_rs && delay_bundle_rs == id_wb_addr) ||
-     (delay_bundle_uses_rt && delay_bundle_rt == id_wb_addr));
 wire pair_id_ex_mul_accumulate =
     id_ex_valid && id_ex_is_mul && id_ex_wb_addr != 5'b0 &&
     delay_bundle_op == 6'b000000 &&
@@ -1299,131 +1274,10 @@ wire pair_issue_supersedes_mul =
 wire pair_issue = id_advance && (fetch_buf_take || fetch_response_take) &&
                   pair_lane0_supported && pair_lane1_simple &&
                   delay_bundle_pc == if_id_pc + 32'd4 &&
-                  ((!pair_lane_raw && !pair_lane_waw) ||
-                   pair_lane_alu_chain) &&
+                  !pair_lane_raw && !pair_lane_waw &&
                   !pair_pending_load_mul_dependency &&
                   !pair_pending_fused_dependency &&
                   !redirect_pending && !control_redirect_valid;
-wire decode_alu_load_lane0_supported = if_id_valid && id_wb_en &&
-    !id_mem_read && !id_mem_write && !id_is_control_encoding &&
-    (id_op == 6'b000000 || id_op == 6'b001000 || id_op == 6'b001001 ||
-     id_op == 6'b001100 || id_op == 6'b001101 || id_op == 6'b001110 ||
-     id_op == 6'b001111) &&
-    !(id_op == 6'b000000 &&
-      (id_func == 6'b001000 || id_func == 6'b001001));
-wire [31:0] decode_alu_load_rs_value =
-    (pair_ex_valid && pair_ex_wb_addr != 5'b0 &&
-     pair_ex_wb_addr == id_rs) ? pair_ex_alu_result :
-    (id_ex_valid && id_ex_wb_en && !id_ex_mem_read && !id_ex_is_mul &&
-     id_ex_wb_addr != 5'b0 && id_ex_wb_addr == id_rs) ? ex_alu_result :
-    (mem_load_response_forward && ex_mem_wb_addr == id_rs) ?
-        mem_load_value : id_rs_value;
-wire [31:0] decode_alu_load_rt_value =
-    (pair_ex_valid && pair_ex_wb_addr != 5'b0 &&
-     pair_ex_wb_addr == id_rt) ? pair_ex_alu_result :
-    (id_ex_valid && id_ex_wb_en && !id_ex_mem_read && !id_ex_is_mul &&
-     id_ex_wb_addr != 5'b0 && id_ex_wb_addr == id_rt) ? ex_alu_result :
-    (mem_load_response_forward && ex_mem_wb_addr == id_rt) ?
-        mem_load_value : id_rt_value;
-
-always @(*) begin
-    decode_alu_load_result = 32'b0;
-    case (id_op)
-        6'b000000: begin
-            case (id_func)
-                6'b100000,
-                6'b100001: decode_alu_load_result =
-                    decode_alu_load_rs_value + decode_alu_load_rt_value;
-                6'b100010: decode_alu_load_result =
-                    decode_alu_load_rs_value - decode_alu_load_rt_value;
-                6'b101010: decode_alu_load_result =
-                    ($signed(decode_alu_load_rs_value) <
-                     $signed(decode_alu_load_rt_value)) ? 32'd1 : 32'd0;
-                6'b100100: decode_alu_load_result =
-                    decode_alu_load_rs_value & decode_alu_load_rt_value;
-                6'b100101: decode_alu_load_result =
-                    decode_alu_load_rs_value | decode_alu_load_rt_value;
-                6'b100110: decode_alu_load_result =
-                    decode_alu_load_rs_value ^ decode_alu_load_rt_value;
-                6'b000000: decode_alu_load_result =
-                    decode_alu_load_rt_value << id_sa;
-                6'b000010: decode_alu_load_result =
-                    decode_alu_load_rt_value >> id_sa;
-                6'b000011: decode_alu_load_result =
-                    $signed(decode_alu_load_rt_value) >>> id_sa;
-                6'b000100: decode_alu_load_result =
-                    decode_alu_load_rt_value << decode_alu_load_rs_value[4:0];
-                6'b000110: decode_alu_load_result =
-                    decode_alu_load_rt_value >> decode_alu_load_rs_value[4:0];
-                6'b000111: decode_alu_load_result =
-                    $signed(decode_alu_load_rt_value) >>>
-                    decode_alu_load_rs_value[4:0];
-                default: decode_alu_load_result = 32'b0;
-            endcase
-        end
-        6'b001000,
-        6'b001001: decode_alu_load_result =
-            decode_alu_load_rs_value + {{16{id_imm[15]}}, id_imm};
-        6'b001100: decode_alu_load_result =
-            decode_alu_load_rs_value & {16'b0, id_imm};
-        6'b001101: decode_alu_load_result =
-            decode_alu_load_rs_value | {16'b0, id_imm};
-        6'b001110: decode_alu_load_result =
-            decode_alu_load_rs_value ^ {16'b0, id_imm};
-        6'b001111: decode_alu_load_result = {id_imm, 16'b0};
-        default: decode_alu_load_result = 32'b0;
-    endcase
-end
-
-wire [31:0] decode_alu_load_addr =
-    decode_alu_load_result + {{16{delay_bundle_inst[15]}},
-                              delay_bundle_inst[15:0]};
-wire decode_alu_load_mul_dependency =
-    ((mul_stage_valid && mul_stage_wb_addr != 5'b0 &&
-      ((id_uses_rs && id_rs == mul_stage_wb_addr) ||
-       (id_uses_rt && id_rt == mul_stage_wb_addr))) ||
-     (mul_prod_valid && mul_prod_wb_addr != 5'b0 &&
-      ((id_uses_rs && id_rs == mul_prod_wb_addr) ||
-       (id_uses_rt && id_rt == mul_prod_wb_addr))));
-wire decode_alu_load_store_conflict =
-    ((storeq_valid0 && !storeq_drain_complete &&
-      storeq_front_addr[31:2] == decode_alu_load_addr[31:2]) ||
-     (storeq_valid1 &&
-      storeq_back_addr[31:2] == decode_alu_load_addr[31:2]) ||
-     (mem_store_enqueue_complete &&
-      ex_mem_mem_addr[31:2] == decode_alu_load_addr[31:2]));
-wire decode_alu_load_issue =
-    id_advance && decode_alu_load_lane0_supported &&
-    (fetch_buf_take || fetch_response_take) &&
-    delay_bundle_pc == if_id_pc + 32'd4 &&
-    delay_bundle_mem_read && delay_bundle_mem_size == SIZE_WORD &&
-    delay_bundle_wb_en && delay_bundle_wb_addr != 5'b0 &&
-    delay_bundle_rs == id_wb_addr &&
-    delay_bundle_wb_addr != id_wb_addr &&
-    dcache_no_allocate_mode && dcache_no_allocate_remaining != 14'b0 &&
-    decode_alu_load_addr[1:0] == 2'b00 &&
-    decode_alu_load_addr >= 32'h8040_0000 &&
-    decode_alu_load_addr < 32'h8080_0000 &&
-    !decode_alu_load_mul_dependency && !mem_stall && !mul_pipe_block &&
-    bus_free_after_ready && !mem_active && !fused_load_pending &&
-    !mem_stage_needs_bus && !can_issue_ex_direct_load &&
-    !mem_store_enqueue_complete &&
-    !decode_alu_load_store_conflict &&
-    !redirect_pending && !control_redirect_valid;
-`ifdef SIMULATION
-wire pair_issue_without_pc_guard =
-    id_advance && (fetch_buf_take || fetch_response_take) &&
-    pair_lane0_supported && pair_lane1_simple &&
-    ((!pair_lane_raw && !pair_lane_waw) || pair_lane_alu_chain) &&
-    !pair_pending_load_mul_dependency &&
-    !pair_pending_fused_dependency &&
-    !redirect_pending && !control_redirect_valid;
-always @(posedge clk) begin
-    if (!reset && pair_issue_without_pc_guard &&
-        delay_bundle_pc != if_id_pc + 32'd4)
-        $fatal(1, "pair issue candidate is not PC-adjacent");
-end
-`endif
 wire mul_buffer_ex_bypass =
     !if_id_valid && id_ex_is_mul && id_ex_wb_addr != 5'b0 &&
     pair_ex_valid && !pair_ex_supersedes_mul &&
@@ -1690,8 +1544,7 @@ wire branch_bundle_compare_reg_written =
     branch_bundle_predictor_compare_reg != 5'b0 &&
     ((id_advance && id_wb_en &&
       id_wb_addr == branch_bundle_predictor_compare_reg) ||
-     (((pair_issue || decode_alu_load_issue) || mul_buffer_ex_bypass ||
-       fetch_response_delay_bundle) &&
+     ((pair_issue || mul_buffer_ex_bypass || fetch_response_delay_bundle) &&
       delay_bundle_wb_en &&
       delay_bundle_wb_addr == branch_bundle_predictor_compare_reg) ||
      (fetch_response_branch_bundle &&
@@ -1801,13 +1654,14 @@ wire [1:0] dcache_fill_valid_bits =
     (bus_owner == BUS_DCPF) ?
     (dcache_prefetch_active_bits | bus_dcache_word_valid) :
     bus_dcache_fill_bits;
-wire dcache_fill_way = 1'b0;
+wire dcache_fill_way =
+    (bus_owner == BUS_DCPF) ? dcache_prefetch_active_way : dcache_mem_selected_way;
 wire dcache_fill_same_store_slot =
     dcache_ram_store_write && dcache_mem_index == bus_dcache_index &&
     dcache_mem_selected_way == dcache_fill_way;
 wire dcache_fill_superseded_by_store =
     dcache_fill_same_store_slot &&
-    (dcache_mem_tag != bus_addr[DCACHE_TAG_MSB:DCACHE_TAG_LSB] ||
+    (dcache_mem_tag != bus_addr[31:DCACHE_TAG_LSB] ||
      dcache_mem_word == bus_dcache_word);
 wire dcache_update_select_deferred =
     dcache_update_deferred_valid && !dcache_ram_store_write;
@@ -1840,7 +1694,10 @@ wire [DCACHE_INDEX_BITS-1:0] dcache_update_capture_index =
     dcache_ram_store_write ? dcache_mem_index :
     dcache_update_select_deferred ? dcache_update_deferred_index :
                                      bus_dcache_index;
-wire dcache_update_capture_way = 1'b0;
+wire dcache_update_capture_way =
+    dcache_ram_store_write ? dcache_mem_selected_way :
+    dcache_update_select_deferred ? dcache_update_deferred_way :
+                                     dcache_fill_way;
 wire dcache_update_capture_word =
     dcache_ram_store_write ? dcache_mem_word :
     dcache_update_select_deferred ? dcache_update_deferred_word :
@@ -1849,10 +1706,10 @@ wire [63:0] dcache_update_capture_data =
     dcache_ram_store_write ? dcache_store_line_data :
     dcache_update_select_deferred ? dcache_update_deferred_merged_data :
                                      bus_dcache_fill_data;
-wire [DCACHE_TAG_BITS-1:0] dcache_update_capture_tag =
+wire [31:DCACHE_TAG_LSB] dcache_update_capture_tag =
     dcache_ram_store_write ? dcache_mem_tag :
     dcache_update_select_deferred ? dcache_update_deferred_tag :
-                                     bus_addr[DCACHE_TAG_MSB:DCACHE_TAG_LSB];
+                                     bus_addr[31:DCACHE_TAG_LSB];
 wire [1:0] dcache_update_capture_valid_bits =
     dcache_ram_store_write ? dcache_store_valid_bits :
     dcache_update_select_deferred ? dcache_update_deferred_merged_valid_bits :
@@ -1864,19 +1721,23 @@ wire dcache_prefetch_store_conflict =
     dcache_mem_selected_way == dcache_prefetch_active_way;
 wire [DCACHE_INDEX_BITS-1:0] dcache_forward_lookup_index =
     dcache_lookup_advance ? dcache_read_index : dcache_mem_index;
-wire [DCACHE_TAG_BITS-1:0] dcache_forward_lookup_tag =
+wire [31:DCACHE_TAG_LSB] dcache_forward_lookup_tag =
     dcache_lookup_advance ?
-        dcache_ex_addr_result[DCACHE_TAG_MSB:DCACHE_TAG_LSB] : dcache_mem_tag;
+        dcache_ex_addr_result[31:DCACHE_TAG_LSB] : dcache_mem_tag;
 wire dcache_forward_lookup_word =
     dcache_lookup_advance ? dcache_ex_addr_result[2] : dcache_mem_word;
 wire dcache_forward_next_pending_hit_way0 =
-    dcache_update_capture_valid &&
+    dcache_update_capture_valid && !dcache_update_capture_way &&
     dcache_update_capture_index == dcache_forward_lookup_index;
-wire dcache_forward_next_pending_hit_way1 = 1'b0;
+wire dcache_forward_next_pending_hit_way1 =
+    dcache_update_capture_valid && dcache_update_capture_way &&
+    dcache_update_capture_index == dcache_forward_lookup_index;
 wire dcache_forward_next_applied_hit_way0 =
-    dcache_update_pending_valid &&
+    dcache_update_pending_valid && !dcache_update_pending_way &&
     dcache_update_pending_index == dcache_forward_lookup_index;
-wire dcache_forward_next_applied_hit_way1 = 1'b0;
+wire dcache_forward_next_applied_hit_way1 =
+    dcache_update_pending_valid && dcache_update_pending_way &&
+    dcache_update_pending_index == dcache_forward_lookup_index;
 wire dcache_forward_next_pending_tag_match =
     dcache_update_capture_valid && (|dcache_update_capture_valid_bits) &&
     dcache_update_capture_tag == dcache_forward_lookup_tag;
@@ -1891,7 +1752,7 @@ wire dcache_forward_next_applied_word_hit =
     dcache_update_pending_valid_bits[dcache_forward_lookup_word];
 wire [DCACHE_INDEX_BITS-1:0] dcache_ram_write_index =
     dcache_update_pending_index;
-wire dcache_ram_write_way = 1'b0;
+wire dcache_ram_write_way = dcache_update_pending_way;
 wire dcache_ram_write_low =
     dcache_update_pending_valid && !dcache_update_pending_word;
 wire dcache_ram_write_high =
@@ -2027,11 +1888,9 @@ wire decode_load_preissue_ex_mem_unresolved =
 wire decode_load_preissue_pair_ex_unresolved =
     pair_ex_valid && pair_ex_wb_addr != 5'b0 &&
     pair_ex_wb_addr == id_rs;
-wire [DCACHE_INDEX_BITS-1:0] dcache_early_decode_index =
-    decode_fused_load_addr[DCACHE_TAG_LSB-1:3];
 wire decode_load_preissue =
-    id_advance && !id_ex_older_load_input &&
-    dcache_no_allocate_mode && dcache_no_allocate_remaining != 14'b0 &&
+    id_advance && !id_ex_older_load_input && dcache_no_allocate_mode &&
+    dcache_no_allocate_remaining != 14'b0 &&
     id_mem_read && id_mem_size == SIZE_WORD &&
     id_wb_en && id_wb_addr != 5'b0 &&
     decode_fused_load_addr[1:0] == 2'b00 &&
@@ -2100,24 +1959,18 @@ wire decode_fused_full_response_safe =
 wire decode_fused_load_store_issue = decode_fused_direct_issue;
 wire fused_load_store_issue =
     ex_fused_load_store_issue || decode_fused_load_store_issue;
-wire decoupled_load_issue = fused_load_store_issue || decode_alu_load_issue;
 wire [31:0] fused_store_addr =
     decode_fused_direct_issue ? decode_fused_store_addr : ex_fused_store_addr;
 wire [31:0] fused_issue_load_addr =
-    decode_alu_load_issue ? decode_alu_load_addr :
     decode_fused_direct_issue ? decode_fused_load_addr : ex_fused_load_addr;
 wire [31:0] fused_issue_load_pc =
-    decode_alu_load_issue ? delay_bundle_pc :
     decode_fused_direct_issue ? if_id_pc : id_ex_pc;
 wire [4:0] fused_issue_load_wb_addr =
-    decode_alu_load_issue ? delay_bundle_wb_addr :
     decode_fused_direct_issue ? id_wb_addr : id_ex_wb_addr;
 wire [1:0] fused_issue_load_size =
-    (decode_fused_load_store_issue || decode_alu_load_issue) ?
-        SIZE_WORD : id_ex_mem_size;
+    decode_fused_load_store_issue ? SIZE_WORD : id_ex_mem_size;
 wire fused_issue_load_signed =
-    (decode_fused_load_store_issue || decode_alu_load_issue) ?
-        1'b0 : id_ex_mem_signed;
+    decode_fused_load_store_issue ? 1'b0 : id_ex_mem_signed;
 wire decode_fused_lookup_continuation =
     decode_fused_load_store_issue && can_issue_stream_fetch &&
     fetch_queue_count == 3'd1 && fetch_issue_hit;
@@ -2131,7 +1984,7 @@ wire [31:0] fused_load_value =
     (fused_load_size == SIZE_BYTE) ?
         {{24{fused_load_signed && fused_load_byte[7]}}, fused_load_byte} :
         bus_rdata;
-wire storeq_enqueue_fused = fused_load_response && fused_load_has_store;
+wire storeq_enqueue_fused = fused_load_response;
 wire storeq_enqueue = storeq_enqueue_fused || storeq_enqueue_normal;
 wire storeq_enqueue_slot = storeq_head ^ storeq_count[0];
 
@@ -2195,6 +2048,32 @@ dcache_data_ram #(
     .read_addr(dcache_read_index),
     .read_data(dcache_ram_read_way0_high),
     .write_en(dcache_ram_write_high && !dcache_ram_write_way),
+    .write_addr(dcache_ram_write_index),
+    .write_data(dcache_ram_write_data)
+);
+
+dcache_data_ram #(
+    .ADDR_WIDTH(DCACHE_INDEX_BITS),
+    .DATA_WIDTH(32)
+) dcache_data_way1_low_ram (
+    .clk(clk),
+    .read_en(dcache_lookup_advance),
+    .read_addr(dcache_read_index),
+    .read_data(dcache_ram_read_way1_low),
+    .write_en(dcache_ram_write_low && dcache_ram_write_way),
+    .write_addr(dcache_ram_write_index),
+    .write_data(dcache_ram_write_data)
+);
+
+dcache_data_ram #(
+    .ADDR_WIDTH(DCACHE_INDEX_BITS),
+    .DATA_WIDTH(32)
+) dcache_data_way1_high_ram (
+    .clk(clk),
+    .read_en(dcache_lookup_advance),
+    .read_addr(dcache_read_index),
+    .read_data(dcache_ram_read_way1_high),
+    .write_en(dcache_ram_write_high && dcache_ram_write_way),
     .write_addr(dcache_ram_write_index),
     .write_data(dcache_ram_write_data)
 );
@@ -2276,8 +2155,7 @@ mul_pipeline u_mul_pipeline (
     .delay_bundle_continuation_second_inst(
         delay_bundle_continuation_second_inst),
     .pair_issue(pair_issue),
-    .decode_fused_load_store_issue(
-        decode_fused_load_store_issue || decode_alu_load_issue),
+    .decode_fused_load_store_issue(decode_fused_load_store_issue),
     .pair_lookup_continuation(pair_lookup_continuation),
     .redirect_action_now(redirect_action_now),
     .control_redirect_valid(control_redirect_valid),
@@ -2300,7 +2178,7 @@ assign debug_if_bus_valid = if_bus_valid;
 assign debug_fetch_issue_wants = fetch_issue_wants;
 assign debug_fetch_issue_hit = fetch_issue_hit;
 assign debug_fetch_issue_dual_hit = fetch_issue_wants && fetch_issue_dual_hit;
-assign debug_pair_issue = pair_issue || decode_alu_load_issue;
+assign debug_pair_issue = pair_issue;
 assign debug_dcache_mem_hit = dcache_mem_hit;
 assign debug_mem_stage_needs_bus = mem_stage_needs_bus;
 assign debug_mem_stall = mem_stall;
@@ -2414,13 +2292,10 @@ always @(posedge clk) begin
         end
         debug_trace_secondary_issue_valid <=
             pair_issue || delay_bundle_execute ||
-            decode_fused_load_store_issue || decode_alu_load_issue;
+            decode_fused_load_store_issue;
         if (decode_fused_load_store_issue) begin
             debug_trace_secondary_issue_pc <= fetch_buf_pc;
             debug_trace_secondary_issue_inst <= fetch_buf_inst;
-        end else if (decode_alu_load_issue) begin
-            debug_trace_secondary_issue_pc <= delay_bundle_pc;
-            debug_trace_secondary_issue_inst <= delay_bundle_inst;
         end else if (fetch_response_branch_bundle) begin
             debug_trace_secondary_issue_pc <= fetch_response_pc + 32'd4;
             debug_trace_secondary_issue_inst <= response_branch_delay_inst;
@@ -2636,9 +2511,7 @@ always @(*) begin
     pair_ex_rs_forwarded = pair_ex_rs_value;
     pair_ex_rt_forwarded = pair_ex_rt_value;
 
-    if (pair_ex_chain_rs) begin
-        pair_ex_rs_forwarded = ex_alu_result;
-    end else if (pair_mem_forwards_now && pair_mem_wb_addr == pair_ex_rs) begin
+    if (pair_mem_forwards_now && pair_mem_wb_addr == pair_ex_rs) begin
         pair_ex_rs_forwarded = pair_mem_wb_data;
     end else if (ex_mem_valid && ex_mem_wb_en && !ex_mem_mem_read &&
                  ex_mem_wb_addr != 5'b0 && ex_mem_wb_addr == pair_ex_rs) begin
@@ -2659,9 +2532,7 @@ always @(*) begin
         pair_ex_rs_forwarded = mul_wb_data;
     end
 
-    if (pair_ex_chain_rt) begin
-        pair_ex_rt_forwarded = ex_alu_result;
-    end else if (pair_mem_forwards_now && pair_mem_wb_addr == pair_ex_rt) begin
+    if (pair_mem_forwards_now && pair_mem_wb_addr == pair_ex_rt) begin
         pair_ex_rt_forwarded = pair_mem_wb_data;
     end else if (ex_mem_valid && ex_mem_wb_en && !ex_mem_mem_read &&
                  ex_mem_wb_addr != 5'b0 && ex_mem_wb_addr == pair_ex_rt) begin
@@ -2720,47 +2591,14 @@ always @(*) begin
     endcase
 end
 
-assign dcache_meta_write_en = dcache_init_active ||
-    (!cache_init_active &&
-     (dcache_fused_invalidate_valid || dcache_update_pending_valid));
-assign dcache_meta_write_addr = dcache_init_active ? dcache_init_index :
-    dcache_fused_invalidate_valid ? dcache_fused_invalidate_index :
-                                    dcache_update_pending_index;
-assign dcache_meta_write_data =
-    (dcache_init_active || dcache_fused_invalidate_valid) ?
-        {DCACHE_META_BITS{1'b0}} :
-        {dcache_update_pending_tag, dcache_update_pending_valid_bits};
-
-dcache_meta_block_ram #(
-    .ADDR_WIDTH(DCACHE_INDEX_BITS),
-    .DATA_WIDTH(DCACHE_META_BITS)
-) dcache_meta_main_ram (
-    .clk(clk),
-    .read_en(dcache_lookup_advance),
-    .read_addr(dcache_read_index),
-    .read_data(dcache_ram_read_meta),
-    .write_en(dcache_meta_write_en),
-    .write_addr(dcache_meta_write_addr),
-    .write_data(dcache_meta_write_data)
-);
-
-dcache_meta_block_ram #(
-    .ADDR_WIDTH(DCACHE_INDEX_BITS),
-    .DATA_WIDTH(DCACHE_META_BITS)
-) dcache_meta_early_ex_ram (
-    .clk(clk),
-    .read_en(dcache_lookup_advance),
-    .read_addr(dcache_early_decode_index),
-    .read_data(dcache_early_ex_meta_ram),
-    .write_en(dcache_meta_write_en),
-    .write_addr(dcache_meta_write_addr),
-    .write_data(dcache_meta_write_data)
-);
-
 integer i;
 
 always @(posedge clk) begin
     if (reset) begin
+        dcache_ram_read_tag_way0 <= {(32-DCACHE_TAG_LSB){1'b0}};
+        dcache_ram_read_tag_way1 <= {(32-DCACHE_TAG_LSB){1'b0}};
+        dcache_ram_read_valid_way0 <= 2'b00;
+        dcache_ram_read_valid_way1 <= 2'b00;
 `ifdef SIMULATION
         dcache_lookup_valid <= 1'b0;
         dcache_lookup_index <= {DCACHE_INDEX_BITS{1'b0}};
@@ -2778,7 +2616,7 @@ always @(posedge clk) begin
         dcache_update_pending_way <= 1'b0;
         dcache_update_pending_word <= 1'b0;
         dcache_update_pending_data <= 64'b0;
-        dcache_update_pending_tag <= {DCACHE_TAG_BITS{1'b0}};
+        dcache_update_pending_tag <= {(32-DCACHE_TAG_LSB){1'b0}};
         dcache_update_pending_valid_bits <= 2'b00;
         dcache_update_applied_data <= 64'b0;
         dcache_update_applied_valid_bits <= 2'b00;
@@ -2787,7 +2625,7 @@ always @(posedge clk) begin
         dcache_update_deferred_way <= 1'b0;
         dcache_update_deferred_word <= 1'b0;
         dcache_update_deferred_data <= 64'b0;
-        dcache_update_deferred_tag <= {DCACHE_TAG_BITS{1'b0}};
+        dcache_update_deferred_tag <= {(32-DCACHE_TAG_LSB){1'b0}};
         dcache_update_deferred_valid_bits <= 2'b00;
         dcache_update_deferred_demand <= 1'b0;
         dcache_fused_invalidate_valid <= 1'b0;
@@ -2810,6 +2648,10 @@ always @(posedge clk) begin
         dcache_forward_applied_word_hit <= dcache_forward_next_applied_word_hit;
 
         if (dcache_lookup_advance) begin
+            dcache_ram_read_tag_way0 <= dcache_tag_way0[dcache_read_index];
+            dcache_ram_read_tag_way1 <= dcache_tag_way1[dcache_read_index];
+            dcache_ram_read_valid_way0 <= dcache_valid_way0[dcache_read_index];
+            dcache_ram_read_valid_way1 <= dcache_valid_way1[dcache_read_index];
 `ifdef SIMULATION
             dcache_lookup_valid <= 1'b1;
             dcache_lookup_index <= dcache_read_index;
@@ -2841,10 +2683,55 @@ always @(posedge clk) begin
             dcache_update_deferred_way <= dcache_fill_way;
             dcache_update_deferred_word <= bus_dcache_word;
             dcache_update_deferred_data <= bus_dcache_fill_data;
-            dcache_update_deferred_tag <=
-                bus_addr[DCACHE_TAG_MSB:DCACHE_TAG_LSB];
+            dcache_update_deferred_tag <= bus_addr[31:DCACHE_TAG_LSB];
             dcache_update_deferred_valid_bits <= dcache_fill_valid_bits;
             dcache_update_deferred_demand <= bus_owner == BUS_MEM;
+        end
+    end
+end
+
+always @(posedge clk) begin
+    if (dcache_update_pending_valid) begin
+        if (dcache_update_pending_way)
+            dcache_tag_way1[dcache_update_pending_index] <= dcache_update_pending_tag;
+        else
+            dcache_tag_way0[dcache_update_pending_index] <= dcache_update_pending_tag;
+    end
+end
+
+always @(posedge clk) begin
+    if (dcache_init_active) begin
+        dcache_valid_way0[dcache_init_index] <= 2'b00;
+        dcache_valid_way1[dcache_init_index] <= 2'b00;
+    end else if (!cache_init_active) begin
+        if (dcache_fused_invalidate_valid) begin
+            dcache_valid_way0[dcache_fused_invalidate_index] <= 2'b00;
+            dcache_valid_way1[dcache_fused_invalidate_index] <= 2'b00;
+        end else if (dcache_update_pending_valid) begin
+            if (dcache_update_pending_way)
+                dcache_valid_way1[dcache_update_pending_index] <=
+                    dcache_update_pending_valid_bits;
+            else
+                dcache_valid_way0[dcache_update_pending_index] <=
+                    dcache_update_pending_valid_bits;
+        end
+    end
+end
+
+always @(posedge clk) begin
+    if (dcache_init_active) begin
+        dcache_lru_victim[dcache_init_index] <= 1'b0;
+    end else if (!cache_init_active) begin
+        if (dcache_ram_store_write) begin
+            dcache_lru_victim[dcache_mem_index] <= !dcache_mem_selected_way;
+        end else if (dcache_mem_hit) begin
+            dcache_lru_victim[dcache_mem_index] <= !dcache_mem_selected_way;
+        end else if (dcache_ram_fill_write && bus_owner == BUS_MEM) begin
+            dcache_lru_victim[bus_dcache_index] <= !dcache_fill_way;
+        end else if (dcache_update_select_deferred &&
+                     dcache_update_deferred_demand) begin
+            dcache_lru_victim[dcache_update_deferred_index] <=
+                !dcache_update_deferred_way;
         end
     end
 end
@@ -2856,9 +2743,8 @@ always @(posedge clk) begin
         dcache_policy_loads <= 8'b0;
         dcache_policy_misses <= 8'b0;
         dcache_policy_high_window <= 1'b0;
-    end else if (DCACHE_NO_ALLOCATE_ENABLE && dcache_no_allocate_mode) begin
-        if ((dcache_demand_miss_complete && ex_mem_no_allocate) ||
-            (fused_load_response && !fused_load_has_store)) begin
+    end else if (dcache_no_allocate_mode) begin
+        if (dcache_demand_miss_complete && ex_mem_no_allocate) begin
             if (dcache_no_allocate_remaining == 14'b0) begin
                 dcache_no_allocate_mode <= 1'b0;
                 dcache_policy_loads <= 8'b0;
@@ -2868,7 +2754,7 @@ always @(posedge clk) begin
                 dcache_no_allocate_remaining <= dcache_no_allocate_remaining - 14'd1;
             end
         end
-    end else if (DCACHE_NO_ALLOCATE_ENABLE && dcache_demand_complete) begin
+    end else if (dcache_demand_complete) begin
         if (dcache_policy_loads == 8'hff) begin
             dcache_policy_loads <= 8'b0;
             dcache_policy_misses <= 8'b0;
@@ -3015,7 +2901,6 @@ always @(posedge clk) begin
         storeq_data1 <= 32'b0;
         storeq_size1 <= SIZE_WORD;
         fused_load_pending <= 1'b0;
-        fused_load_has_store <= 1'b0;
         decode_fused_pair_hint <= 1'b0;
         fused_load_pc <= 32'b0;
         fused_load_addr <= 32'b0;
@@ -3040,8 +2925,6 @@ always @(posedge clk) begin
         pair_ex_imm <= 16'b0;
         pair_ex_wb_addr <= 5'b0;
         pair_ex_supersedes_mul <= 1'b0;
-        pair_ex_chain_rs <= 1'b0;
-        pair_ex_chain_rt <= 1'b0;
         pair_mem_valid <= 1'b0;
         pair_mem_pc <= 32'b0;
         pair_mem_wb_addr <= 5'b0;
@@ -3082,8 +2965,7 @@ always @(posedge clk) begin
         if (!control_redirect_valid) begin
             control_redirect_target <= control_redirect_target_now;
         end
-        if ((pair_issue || decode_alu_load_issue) &&
-            delay_bundle_pc == if_id_pc + 32'd4) begin
+        if (pair_issue && delay_bundle_pc == if_id_pc + 32'd4) begin
             recent_fetch_pair_valid <= 1'b1;
             recent_fetch_pair_pc0 <= if_id_pc;
             recent_fetch_pair_inst0 <= if_id_inst;
@@ -3148,7 +3030,6 @@ always @(posedge clk) begin
 
         if (fused_load_response) begin
             fused_load_pending <= 1'b0;
-            fused_load_has_store <= 1'b0;
             if (fused_load_wb_addr != 5'b0) begin
                 gpr[fused_load_wb_addr] <= fused_load_value;
                 if (if_id_valid && id_rs == fused_load_wb_addr)
@@ -3343,12 +3224,6 @@ always @(posedge clk) begin
             pair_mem_supersedes_mul <= pair_ex_supersedes_mul;
             pair_ex_valid <= pair_issue;
             pair_ex_supersedes_mul <= pair_issue_supersedes_mul;
-            pair_ex_chain_rs <= pair_lane_alu_chain &&
-                                delay_bundle_uses_rs &&
-                                delay_bundle_rs == id_wb_addr;
-            pair_ex_chain_rt <= pair_lane_alu_chain &&
-                                delay_bundle_uses_rt &&
-                                delay_bundle_rt == id_wb_addr;
             if (pair_issue) begin
                 pair_ex_pc <= delay_bundle_pc;
                 pair_ex_op <= delay_bundle_op;
@@ -3594,8 +3469,7 @@ always @(posedge clk) begin
                 id_ex_mem_size <= id_mem_size;
                 id_ex_mem_signed <= id_mem_signed;
 
-                if (pair_issue || decode_fused_load_store_issue ||
-                    decode_alu_load_issue) begin
+                if (pair_issue || decode_fused_load_store_issue) begin
                     if_id_valid <= 1'b0;
                     if (pair_lookup_continuation) begin
                         if_id_valid <= 1'b1;
@@ -3733,19 +3607,18 @@ always @(posedge clk) begin
                     icache_invalidate_tag <= ex_mem_addr_icache_tag;
                 end
             end
-        end else if (can_issue_ex_direct_load || decoupled_load_issue ||
+        end else if (can_issue_ex_direct_load || fused_load_store_issue ||
                      decode_load_preissue) begin
             bus_valid <= 1'b1;
-            bus_owner <= decoupled_load_issue ? BUS_FUSED : BUS_MEM;
+            bus_owner <= fused_load_store_issue ? BUS_FUSED : BUS_MEM;
             bus_write <= 1'b0;
-            bus_size <= decoupled_load_issue ? fused_issue_load_size :
+            bus_size <= fused_load_store_issue ? fused_issue_load_size :
                         decode_load_preissue ? id_mem_size : id_ex_mem_size;
-            bus_addr <= decoupled_load_issue ? fused_issue_load_addr :
+            bus_addr <= fused_load_store_issue ? fused_issue_load_addr :
                         decode_load_preissue ? decode_fused_load_addr :
                                                ex_direct_addr_result;
-            if (decoupled_load_issue) begin
+            if (fused_load_store_issue) begin
                 fused_load_pending <= 1'b1;
-                fused_load_has_store <= fused_load_store_issue;
                 fused_load_pc <= fused_issue_load_pc;
                 fused_load_addr <= fused_issue_load_addr;
                 fused_load_wb_addr <= fused_issue_load_wb_addr;
@@ -4341,8 +4214,7 @@ fetch_queue2_state u_legacy_queue (
     .delay_bundle_continuation_second_inst(
         delay_bundle_continuation_second_inst),
     .pair_issue(pair_issue),
-    .decode_fused_load_store_issue(
-        decode_fused_load_store_issue || decode_alu_load_issue),
+    .decode_fused_load_store_issue(decode_fused_load_store_issue),
     .pair_lookup_continuation(pair_lookup_continuation),
     .redirect_action_now(redirect_action_now),
     .control_redirect_valid(control_redirect_valid),
@@ -5090,56 +4962,6 @@ always @(posedge clk) begin
                 stage_prod_lh_reg <= issue_a[15:0] * issue_b[31:16];
             end
         end
-    end
-end
-
-endmodule
-
-module dcache_meta_block_ram #(
-    parameter integer ADDR_WIDTH = 13,
-    parameter integer DATA_WIDTH = 4
-)(
-    input  wire                  clk,
-    input  wire                  read_en,
-    input  wire [ADDR_WIDTH-1:0] read_addr,
-    output reg  [DATA_WIDTH-1:0] read_data,
-    input  wire                  write_en,
-    input  wire [ADDR_WIDTH-1:0] write_addr,
-    input  wire [DATA_WIDTH-1:0] write_data
-);
-
-(* ram_style = "block" *) reg [DATA_WIDTH-1:0] mem [0:(1 << ADDR_WIDTH)-1];
-
-always @(posedge clk) begin
-    if (read_en) begin
-        read_data <= mem[read_addr];
-    end
-    if (write_en) begin
-        mem[write_addr] <= write_data;
-    end
-end
-
-endmodule
-
-module dcache_meta_distributed_ram #(
-    parameter integer ADDR_WIDTH = 13,
-    parameter integer DATA_WIDTH = 4
-)(
-    input  wire                  clk,
-    input  wire [ADDR_WIDTH-1:0] read_addr,
-    output wire [DATA_WIDTH-1:0] read_data,
-    input  wire                  write_en,
-    input  wire [ADDR_WIDTH-1:0] write_addr,
-    input  wire [DATA_WIDTH-1:0] write_data
-);
-
-(* ram_style = "distributed" *) reg [DATA_WIDTH-1:0] mem [0:(1 << ADDR_WIDTH)-1];
-
-assign read_data = mem[read_addr];
-
-always @(posedge clk) begin
-    if (write_en) begin
-        mem[write_addr] <= write_data;
     end
 end
 
