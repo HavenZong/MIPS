@@ -38,6 +38,8 @@ set_property top thinpad_top [current_fileset]
 # set_property -name {xsim.simulate.log_all_signals} -value {true} -objects [get_filesets sim_1]
 # set_property strategy Flow_PerfOptimized_high [get_runs synth_1]
 # set_property strategy Performance_Explore [get_runs impl_1]
+set_property STEPS.ROUTE_DESIGN.TCL.POST \
+    [file normalize ./flow/post_route_phys_opt.tcl] [get_runs impl_1]
 # set_property -name "top" -value "tb_top" -objects  [get_filesets sim_1]
 # set_property -name "xsim.simulate.log_all_signals" -value "1" -objects [get_filesets sim_1]
 

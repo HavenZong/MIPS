@@ -1244,11 +1244,18 @@ wire pair_lane_raw = id_wb_addr != 5'b0 &&
      (delay_bundle_uses_rt && delay_bundle_rt == id_wb_addr));
 wire pair_lane_waw = id_wb_addr != 5'b0 &&
                      delay_bundle_wb_addr == id_wb_addr;
-wire pair_id_ex_mul_accumulate =
+(* keep = "true" *) wire pair_id_ex_mul_accumulate =
     id_ex_valid && id_ex_is_mul && id_ex_wb_addr != 5'b0 &&
     delay_bundle_op == 6'b000000 &&
     (delay_bundle_func == 6'b100000 || delay_bundle_func == 6'b100001) &&
     delay_bundle_wb_en && delay_bundle_wb_addr == id_ex_wb_addr &&
+    ((delay_bundle_uses_rs && delay_bundle_rs == id_ex_wb_addr) ||
+     (delay_bundle_uses_rt && delay_bundle_rt == id_ex_wb_addr));
+(* keep = "true" *) wire pair_id_ex_mul_distinct_consumer =
+    id_ex_valid && id_ex_is_mul && id_ex_wb_addr != 5'b0 &&
+    delay_bundle_op == 6'b000000 &&
+    (delay_bundle_func == 6'b100000 || delay_bundle_func == 6'b100001) &&
+    delay_bundle_wb_en && delay_bundle_wb_addr != id_ex_wb_addr &&
     ((delay_bundle_uses_rs && delay_bundle_rs == id_ex_wb_addr) ||
      (delay_bundle_uses_rt && delay_bundle_rt == id_ex_wb_addr));
 wire pair_pending_load_mul_dependency =
@@ -1257,7 +1264,7 @@ wire pair_pending_load_mul_dependency =
      ((delay_bundle_uses_rs && delay_bundle_rs == id_ex_wb_addr) ||
       (delay_bundle_uses_rt && delay_bundle_rt == id_ex_wb_addr) ||
       (delay_bundle_wb_en && delay_bundle_wb_addr == id_ex_wb_addr)) &&
-     !pair_id_ex_mul_accumulate);
+     !pair_id_ex_mul_accumulate && !pair_id_ex_mul_distinct_consumer);
 wire pair_pending_fused_dependency =
     fused_load_pending && !fused_load_response &&
     fused_load_wb_addr != 5'b0 &&

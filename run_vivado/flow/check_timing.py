@@ -82,8 +82,9 @@ def main(argv: List[str]) -> int:
     report = Path(argv[1])
     wns = extract_wns(report)
     print(f"WNS: {wns:.3f} ns")
-    if wns <= 0:
-        print(f"WARNING: WNS is not positive, got {wns:.3f} ns", file=sys.stderr)
+    if wns < 0:
+        print(f"ERROR: WNS is negative, got {wns:.3f} ns", file=sys.stderr)
+        return 1
     return 0
 
 
