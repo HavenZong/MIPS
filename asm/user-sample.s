@@ -1,26 +1,27 @@
-    .set noreorder
-    .text
-    .align 2
-    .globl __start
-    .ent __start
+.set noreorder
+.set noat
+.globl __start
+.section text
+
 __start:
-    ori     $t0, $zero, 1
-    ori     $t1, $zero, 1
-    xor     $v0, $v0, $v0
-    ori     $v1, $zero, 8
-    lui     $a0, 0x8040
+.text
+    ori $t0, $zero, 0x1   # t0 = 1
+    ori $t1, $zero, 0x1   # t1 = 1
+    xor $v0, $v0,   $v0   # v0 = 0
+    ori $v1, $zero, 8     # v1 = 8
+    lui $a0, 0x8040       # a0 = 0x80400000
 
-1:
-    addu    $t2, $t0, $t1
-    ori     $t0, $t1, 0
-    ori     $t1, $t2, 0
-    sw      $t1, 0($a0)
-    addiu   $a0, $a0, 4
-    addiu   $v0, $v0, 1
-    bne     $v0, $v1, 1b
-    ori     $zero, $zero, 0
+loop:
+    addu  $t2, $t0, $t1   # t2 = t0+t1
+    ori   $t0, $t1, 0x0   # t0 = t1
+    ori   $t1, $t2, 0x0   # t1 = t2
+    sw    $t1, 0($a0)
+    addiu $a0, $a0, 4     # a0 += 4
+    addiu $v0, $v0, 1     # v0 += 1
 
-    jr      $ra
-    ori     $zero, $zero, 0
-    nop
-    .end __start
+    bne   $v0, $v1, loop
+    ori   $zero, $zero, 0 # nop
+
+    jr    $ra
+    ori   $zero, $zero, 0 # nop
+

@@ -21,3 +21,6 @@ thinpad_top.sim/sim_1/behav/xsim/
 *.dcp
 /.lint/
 /run_vivado/project/
+/asm/c-experiments/
+/docs/
+/nscscc2026个人赛发布包_mips_v1.0.zip
